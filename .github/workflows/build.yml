@@ -1,0 +1,217 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/example/sahakari
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'Sahakari'
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.example.sahakari'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.sahakari'
+                  minSdk 33
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions { encoding 'UTF-8' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <queries>
+                  <intent><action android:name="android.speech.RecognitionService"/></intent>
+                  <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              </queries>
+              <application android:label="আমার সহকারী"
+                  android:theme="@android:style/Theme.DeviceDefault">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/example/sahakari/MainActivity.java <<'EOF'
+          package com.example.sahakari;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.hardware.camera2.CameraCharacteristics;
+          import android.hardware.camera2.CameraManager;
+          import android.os.Bundle;
+          import android.speech.RecognitionListener;
+          import android.speech.RecognizerIntent;
+          import android.speech.SpeechRecognizer;
+          import android.speech.tts.TextToSpeech;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
+          import java.util.Date;
+          import java.util.Locale;
+
+          public class MainActivity extends Activity {
+              private SpeechRecognizer recognizer;
+              private TextToSpeech tts;
+              private TextView status;
+              private Intent request;
+              private String lang = "en-IN";
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(48, 160, 48, 48);
+                  status = new TextView(this);
+                  status.setTextSize(20);
+                  status.setText("ভাষা বেছে বলুন");
+                  box.addView(status);
+                  addButton(box, "বাংলা", "bn-IN");
+                  addButton(box, "हिन्दी", "hi-IN");
+                  addButton(box, "English", "en-IN");
+                  setContentView(box);
+                  tts = new TextToSpeech(this, s -> {});
+                  requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+              }
+
+              private void addButton(LinearLayout box, String label, String code) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setTextSize(22);
+                  b.setOnClickListener(v -> listen(code));
+                  box.addView(b);
+              }
+
+              private void listen(String code) {
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      status.setText("মাইকের অনুমতি দিন");
+                      requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+                      return;
+                  }
+                  if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+                      status.setText("এই ফোনে অফলাইন স্পিচ সার্ভিস পাওয়া যায়নি");
+                      return;
+                  }
+                  lang = code;
+                  if (recognizer != null) recognizer.destroy();
+                  recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+                  request = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  request.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                          RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  request.putExtra(RecognizerIntent.EXTRA_LANGUAGE, code);
+                  recognizer.setRecognitionListener(listener);
+                  recognizer.startListening(request);
+                  status.setText("শুনছি...");
+              }
+
+              private final RecognitionListener listener = new RecognitionListener() {
+                  public void onResults(Bundle r) {
+                      ArrayList<String> list =
+                              r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                      if (list != null && !list.isEmpty()) run(list.get(0));
+                  }
+                  public void onError(int error) {
+                      if (error == 12 || error == 13) {
+                          recognizer.triggerModelDownload(request);
+                          status.setText("এই ভাষার অফলাইন প্যাক নেই (কোড " + error
+                                  + ")। ইন্টারনেট চালু রেখে ডাউনলোডের অনুমতি দিন।");
+                      } else {
+                          status.setText("বুঝতে পারিনি (কোড " + error + ")");
+                      }
+                  }
+                  public void onReadyForSpeech(Bundle b) {}
+                  public void onBeginningOfSpeech() {}
+                  public void onRmsChanged(float v) {}
+                  public void onBufferReceived(byte[] b) {}
+                  public void onEndOfSpeech() {}
+                  public void onPartialResults(Bundle b) {}
+                  public void onEvent(int t, Bundle b) {}
+              };
+
+              private boolean has(String text, String... words) {
+                  for (String w : words) if (text.contains(w)) return true;
+                  return false;
+              }
+
+              private void run(String heard) {
+                  String t = heard.toLowerCase(Locale.ROOT);
+                  String reply = null;
+                  if (has(t, "torch", "flash", "light", "টর্চ", "লাইট", "टॉर्च", "लाइट")) {
+                      boolean off = has(t, "off", "বন্ধ", "নেভা", "নিভা", "अफ", "बंद", "बुझा");
+                      if (torch(!off)) {
+                          if (lang.startsWith("bn")) reply = off ? "টর্চ বন্ধ" : "টর্চ চালু";
+                          else if (lang.startsWith("hi")) reply = off ? "टॉर्च बंद" : "टॉर्च चालू";
+                          else reply = off ? "Torch off" : "Torch on";
+                      }
+                  } else if (has(t, "time", "সময়", "বাজে", "समय", "बजे")) {
+                      reply = new SimpleDateFormat("h:mm a", Locale.forLanguageTag(lang))
+                              .format(new Date());
+                  }
+                  status.setText(heard + "\n\n" + (reply == null ? "কাজটি করতে পারিনি" : reply));
+                  if (reply != null) {
+                      tts.setLanguage(Locale.forLanguageTag(lang));
+                      tts.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "reply");
+                  }
+              }
+
+              private boolean torch(boolean on) {
+                  try {
+                      CameraManager cm = getSystemService(CameraManager.class);
+                      for (String id : cm.getCameraIdList()) {
+                          Boolean flash = cm.getCameraCharacteristics(id)
+                                  .get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                          if (flash != null && flash) {
+                              cm.setTorchMode(id, on);
+                              return true;
+                          }
+                      }
+                  } catch (Exception e) {
+                      return false;
+                  }
+                  return false;
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (recognizer != null) recognizer.destroy();
+                  if (tts != null) tts.shutdown();
+                  super.onDestroy();
+              }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sahakari-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
